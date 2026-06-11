@@ -71,6 +71,10 @@
     src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
     crossorigin=""
   ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js"
+    crossorigin=""
+  ></script>
   <script src="config.local.js"></script>
   <script>
     // Basemap provider and credentials are injected from .env by maps/investments/scripts/build.py
@@ -111,11 +115,11 @@
 
     // >>> GENERATED_LOCATIONS
     const LOCATIONS = [
-      {"uid": 1, "name": "alpha", "lon": -2.5879, "lat": 51.4545, "category": "retail", "link_url": "http://localhost:8000/alpha"},
-      {"uid": 2, "name": "beta", "lon": -2.359, "lat": 51.3811, "category": "office", "link_url": "http://localhost:8000/beta"},
-      {"uid": 3, "name": "charlie", "lon": -2.9779, "lat": 51.347, "category": "leisure", "link_url": "http://localhost:8000/charlie"},
-      {"uid": 4, "name": "delta", "lon": -2.4184, "lat": 51.5416, "category": "transport", "link_url": "http://localhost:8000/delta"},
-      {"uid": 5, "name": "echo", "lon": -2.4958, "lat": 51.413, "category": "residential", "link_url": "http://localhost:8000/echo"}
+      {"uid": 1, "name": "alpha", "lon": -2.5879, "lat": 51.4545, "category": "retail", "value": 73, "link_url": "http://localhost:8000/alpha"},
+      {"uid": 2, "name": "beta", "lon": -2.359, "lat": 51.3811, "category": "office", "value": 18, "link_url": "http://localhost:8000/beta"},
+      {"uid": 3, "name": "charlie", "lon": -2.9779, "lat": 51.347, "category": "leisure", "value": 91, "link_url": "http://localhost:8000/charlie"},
+      {"uid": 4, "name": "delta", "lon": -2.4184, "lat": 51.5416, "category": "transport", "value": 45, "link_url": "http://localhost:8000/delta"},
+      {"uid": 5, "name": "echo", "lon": -2.4958, "lat": 51.413, "category": "residential", "value": 62, "link_url": "http://localhost:8000/echo"}
     ];
     // <<< GENERATED_LOCATIONS
 
@@ -199,11 +203,12 @@
         [minLon, minLat],
       ];
 
+      // Dissolve all UA features into one shape so internal shared borders
+      // don't create overlapping hole rings that bleed grey through the mask.
+      const dissolved = turf.union(turf.featureCollection(geojson.features));
       const holes = [];
-      geojson.features.forEach((feature) => {
-        exteriorRings(feature.geometry).forEach((ring) => {
-          holes.push(ring.slice().reverse());
-        });
+      exteriorRings(dissolved.geometry).forEach((ring) => {
+        holes.push(ring.slice().reverse());
       });
 
       return {
@@ -340,7 +345,7 @@
         source: "ua-outside-mask",
         paint: {
           "fill-color": "#cccccc",
-          "fill-opacity": 1,
+          "fill-opacity": 0.9,
         },
       });
 
@@ -380,7 +385,11 @@
           source: "locations",
           filter: ["==", ["get", "category"], category],
           paint: {
-            "circle-radius": 8,
+            "circle-radius": [
+              "interpolate", ["linear"], ["get", "value"],
+              1, 4,
+              100, 20,
+            ],
             "circle-color": categoryColor(category),
             "circle-stroke-width": 1,
             "circle-stroke-color": "#333333",
@@ -421,6 +430,7 @@
             .setHTML(
               `<strong>${props.name}</strong><br>` +
               `Category: ${props.category}<br>` +
+              `Value: ${props.value}<br>` +
               `UID: ${props.uid}<br>` +
               `<a href="${props.link_url}" target="_blank" rel="noopener noreferrer">Link</a>`
             )
