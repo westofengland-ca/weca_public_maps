@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Policy locations map</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+    crossorigin=""
+  />
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      font-family: system-ui, sans-serif;
+    }
+
+    #map {
+      width: 100%;
+      height: 100%;
+    }
+
+    #layer-control {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 1;
+      background: #fff;
+      border-radius: 4px;
+      box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
+      padding: 10px 12px;
+      font-size: 13px;
+      max-height: calc(100% - 20px);
+      overflow-y: auto;
+    }
+
+    #layer-control h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    #layer-control label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+      cursor: pointer;
+      text-transform: capitalize;
+    }
+
+    #layer-control label:last-child {
+      margin-bottom: 0;
+    }
+
+    .maplibregl-popup-content {
+      font-size: 13px;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="layer-control" hidden>
+    <h3>Categories</h3>
+    <div id="layer-list"></div>
+  </div>
+
+  <script
+    src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
+    crossorigin=""
+  ></script>
+  <script src="config.local.js"></script>
+  <script>
+    // Basemap provider and credentials are injected from .env by maps/investments/scripts/build.py
+    //
+    // Switch provider in .env:
+    //   MAP_PROVIDER=mapbox
+    //   MAP_PROVIDER=os
+    //
+    // Mapbox experiments (.env):
+    //   MAPBOX_STYLE_URL=mapbox://styles/your-username/your-style-id
+    //   MAPBOX_ACCESS_TOKEN=pk...
+    //
+    // OS Vector Tile experiments (.env):
+    //   OS_VTS_API_ENDPOINT=https://api.os.uk/maps/vector/v1/vts?key=...
+    //   OS_VTS_STYLE_URL=https://raw.githubusercontent.com/OrdnanceSurvey/OS-Vector-Tile-API-Stylesheets/main/OS_VTS_3857_Light.json
+    //   OS_VTS_STYLE_URL=https://raw.githubusercontent.com/OrdnanceSurvey/OS-Vector-Tile-API-Stylesheets/main/OS_VTS_3857_Outdoor.json
+    //   OS_VTS_STYLE_URL=https://raw.githubusercontent.com/OrdnanceSurvey/OS-Vector-Tile-API-Stylesheets/main/OS_VTS_3857_Greyscale.json
+    //   OS_VTS_STYLE_URL=https://raw.githubusercontent.com/OrdnanceSurvey/OS-Vector-Tile-API-Stylesheets/main/OS_VTS_3857_Dark.json
+    // Leave OS_VTS_STYLE_URL unset to use the OS hosted default style endpoint.
+
+    // >>> GENERATED_MAP_CONFIG
+    const MAP_CONFIG = {
+      "provider": "mapbox",
+      "mapbox": {
+        "styleUrl": "mapbox://styles/weca-theo/cmq8elfai002t01qwexo7c070"
+      },
+      "os": {
+        "styleUrl": "",
+        "vtsBase": "https://api.os.uk/maps/vector/v1/vts"
+      }
+    }
+    // <<< GENERATED_MAP_CONFIG
+
+    const MAP_SECRETS = window.MAP_SECRETS || {
+      mapboxAccessToken: "",
+      osApiKey: "",
+    };
+
+    // >>> GENERATED_LOCATIONS
+    const LOCATIONS = [
+      {"uid": 1, "name": "alpha", "lon": -2.5879, "lat": 51.4545, "category": "retail", "link_url": "http://localhost:8000/alpha"},
+      {"uid": 2, "name": "beta", "lon": -2.359, "lat": 51.3811, "category": "office", "link_url": "http://localhost:8000/beta"},
+      {"uid": 3, "name": "charlie", "lon": -2.9779, "lat": 51.347, "category": "leisure", "link_url": "http://localhost:8000/charlie"},
+      {"uid": 4, "name": "delta", "lon": -2.4184, "lat": 51.5416, "category": "transport", "link_url": "http://localhost:8000/delta"},
+      {"uid": 5, "name": "echo", "lon": -2.4958, "lat": 51.413, "category": "residential", "link_url": "http://localhost:8000/echo"}
+    ];
+    // <<< GENERATED_LOCATIONS
+
+    const BOUNDARIES_URL = "data/ua_boundaries.geojson";
+    const BOUNDARY_PADDING_DEGREES = 0.1;
+
+    const CATEGORY_COLORS = {
+      retail: "#e41a1c",
+      office: "#377eb8",
+      leisure: "#4daf4a",
+      transport: "#984ea3",
+      residential: "#ff7f00",
+    };
+
+    const DEFAULT_COLOR = "#666666";
+
+    function categoryColor(category) {
+      return CATEGORY_COLORS[category] || DEFAULT_COLOR;
+    }
+
+    function locationsToGeoJSON(locations) {
+      return {
+        type: "FeatureCollection",
+        features: locations.map((location) => ({
+          type: "Feature",
+          geometry: {
+            type: "Point",
+            coordinates: [location.lon, location.lat],
+          },
+          properties: location,
+        })),
+      };
+    }
+
+    function iterPositions(coordinates, callback) {
+      if (typeof coordinates[0] === "number") {
+        callback(coordinates);
+        return;
+      }
+      coordinates.forEach((part) => iterPositions(part, callback));
+    }
+
+    function exteriorRings(geometry) {
+      if (geometry.type === "Polygon") {
+        return [geometry.coordinates[0]];
+      }
+      if (geometry.type === "MultiPolygon") {
+        return geometry.coordinates.map((polygon) => polygon[0]);
+      }
+      throw new Error(`Unsupported geometry type: ${geometry.type}`);
+    }
+
+    function boundaryExtent(geojson, padding) {
+      let minLon = Infinity;
+      let minLat = Infinity;
+      let maxLon = -Infinity;
+      let maxLat = -Infinity;
+
+      geojson.features.forEach((feature) => {
+        iterPositions(feature.geometry.coordinates, ([lon, lat]) => {
+          minLon = Math.min(minLon, lon);
+          minLat = Math.min(minLat, lat);
+          maxLon = Math.max(maxLon, lon);
+          maxLat = Math.max(maxLat, lat);
+        });
+      });
+
+      return [
+        [minLon - padding, minLat - padding],
+        [maxLon + padding, maxLat + padding],
+      ];
+    }
+
+    function buildOutsideMask(geojson, padding) {
+      const [[minLon, minLat], [maxLon, maxLat]] = boundaryExtent(geojson, padding);
+      const outerRing = [
+        [minLon, minLat],
+        [maxLon, minLat],
+        [maxLon, maxLat],
+        [minLon, maxLat],
+        [minLon, minLat],
+      ];
+
+      const holes = [];
+      geojson.features.forEach((feature) => {
+        exteriorRings(feature.geometry).forEach((ring) => {
+          holes.push(ring.slice().reverse());
+        });
+      });
+
+      return {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Polygon",
+          coordinates: [outerRing, ...holes],
+        },
+      };
+    }
+
+    function mapboxAccessToken() {
+      return MAP_SECRETS.mapboxAccessToken;
+    }
+
+    function resolveMapboxStyleUrl() {
+      const { styleUrl } = MAP_CONFIG.mapbox;
+      const token = mapboxAccessToken();
+
+      if (styleUrl.startsWith("mapbox://styles/")) {
+        const path = styleUrl.replace("mapbox://styles/", "");
+        return `https://api.mapbox.com/styles/v1/${path}?access_token=${token}`;
+      }
+
+      if (styleUrl.includes("access_token=")) {
+        return styleUrl;
+      }
+
+      const separator = styleUrl.includes("?") ? "&" : "?";
+      return `${styleUrl}${separator}access_token=${token}`;
+    }
+
+    function resolveOsStyleUrl() {
+      if (MAP_CONFIG.os.styleUrl) {
+        return MAP_CONFIG.os.styleUrl;
+      }
+      return `${MAP_CONFIG.os.vtsBase}/resources/styles?srs=3857`;
+    }
+
+    function withMapboxToken(url) {
+      if (url.includes("access_token=")) {
+        return url;
+      }
+      const separator = url.includes("?") ? "&" : "?";
+      return `${url}${separator}access_token=${mapboxAccessToken()}`;
+    }
+
+    function rewriteMapboxRequest(url) {
+      if (url.startsWith("mapbox://")) {
+        const path = url.slice("mapbox://".length);
+
+        if (path.startsWith("styles/")) {
+          return { url: withMapboxToken(`https://api.mapbox.com/styles/v1/${path.slice(7)}`) };
+        }
+        if (path.startsWith("sprites/")) {
+          return { url: withMapboxToken(`https://api.mapbox.com/styles/v1/${path.slice(8)}/sprite`) };
+        }
+        if (path.startsWith("fonts/")) {
+          return { url: withMapboxToken(`https://api.mapbox.com/fonts/v1/${path.slice(6)}`) };
+        }
+
+        return { url: withMapboxToken(`https://api.mapbox.com/v4/${path}.json?secure`) };
+      }
+
+      if (
+        (url.includes("api.mapbox.com") || url.includes("tiles.mapbox.com")) &&
+        !url.includes("access_token=")
+      ) {
+        return { url: withMapboxToken(url) };
+      }
+
+      return { url };
+    }
+
+    function createMapboxMap() {
+      return new maplibregl.Map({
+        container: "map",
+        style: resolveMapboxStyleUrl(),
+        center: [-2.55, 51.42],
+        zoom: 9,
+        transformRequest: rewriteMapboxRequest,
+      });
+    }
+
+    function createOsMap() {
+      return new maplibregl.Map({
+        container: "map",
+        style: resolveOsStyleUrl(),
+        center: [-2.55, 51.42],
+        zoom: 9,
+        maxZoom: 20,
+        transformRequest: (url) => {
+          if (!url.includes("api.os.uk")) {
+            return { url };
+          }
+
+          let requestUrl = url;
+          if (!requestUrl.includes("key=")) {
+            const separator = requestUrl.includes("?") ? "&" : "?";
+            requestUrl = `${requestUrl}${separator}key=${MAP_SECRETS.osApiKey}`;
+          }
+          if (!requestUrl.includes("srs=")) {
+            requestUrl = `${requestUrl}&srs=3857`;
+          }
+          return { url: requestUrl };
+        },
+      });
+    }
+
+    function createMap() {
+      if (MAP_CONFIG.provider === "os") {
+        return createOsMap();
+      }
+      return createMapboxMap();
+    }
+
+    function addBoundaryLayers(map, boundaries) {
+      const outsideMask = buildOutsideMask(boundaries, BOUNDARY_PADDING_DEGREES);
+
+      map.addSource("ua-outside-mask", {
+        type: "geojson",
+        data: outsideMask,
+      });
+
+      map.addSource("ua-boundaries", {
+        type: "geojson",
+        data: boundaries,
+      });
+
+      map.addLayer({
+        id: "ua-outside-mask-fill",
+        type: "fill",
+        source: "ua-outside-mask",
+        paint: {
+          "fill-color": "#cccccc",
+          "fill-opacity": 1,
+        },
+      });
+
+      map.addLayer({
+        id: "ua-boundaries-line",
+        type: "line",
+        source: "ua-boundaries",
+        paint: {
+          "line-color": "#888888",
+          "line-width": 1.5,
+        },
+      });
+    }
+
+    function applyMapExtent(map, mapBounds) {
+      const bounds = new maplibregl.LngLatBounds(mapBounds[0], mapBounds[1]);
+      map.setMaxBounds(bounds);
+      map.fitBounds(bounds, { padding: 20, maxZoom: 12 });
+    }
+
+    function addCategoryLayers(map, locations) {
+      const categories = [...new Set(locations.map((location) => location.category))];
+      const layerList = document.getElementById("layer-list");
+      const layerControl = document.getElementById("layer-control");
+
+      map.addSource("locations", {
+        type: "geojson",
+        data: locationsToGeoJSON(locations),
+      });
+
+      categories.forEach((category) => {
+        const layerId = `points-${category}`;
+
+        map.addLayer({
+          id: layerId,
+          type: "circle",
+          source: "locations",
+          filter: ["==", ["get", "category"], category],
+          paint: {
+            "circle-radius": 8,
+            "circle-color": categoryColor(category),
+            "circle-stroke-width": 1,
+            "circle-stroke-color": "#333333",
+            "circle-opacity": 0.85,
+          },
+        });
+
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = true;
+        checkbox.addEventListener("change", () => {
+          map.setLayoutProperty(
+            layerId,
+            "visibility",
+            checkbox.checked ? "visible" : "none"
+          );
+        });
+
+        label.appendChild(checkbox);
+        label.appendChild(document.createTextNode(category));
+        layerList.appendChild(label);
+      });
+
+      layerControl.hidden = categories.length === 0;
+    }
+
+    function bindPopups(map, locations) {
+      const layerIds = [...new Set(locations.map((location) => `points-${location.category}`))];
+
+      layerIds.forEach((layerId) => {
+        map.on("click", layerId, (event) => {
+          const feature = event.features[0];
+          const props = feature.properties;
+
+          new maplibregl.Popup()
+            .setLngLat(feature.geometry.coordinates)
+            .setHTML(
+              `<strong>${props.name}</strong><br>` +
+              `Category: ${props.category}<br>` +
+              `UID: ${props.uid}<br>` +
+              `<a href="${props.link_url}" target="_blank" rel="noopener noreferrer">Link</a>`
+            )
+            .addTo(map);
+        });
+
+        map.on("mouseenter", layerId, () => {
+          map.getCanvas().style.cursor = "pointer";
+        });
+
+        map.on("mouseleave", layerId, () => {
+          map.getCanvas().style.cursor = "";
+        });
+      });
+    }
+
+    function loadBoundaries() {
+      return fetch(BOUNDARIES_URL).then((response) => {
+        if (!response.ok) {
+          throw new Error(`Could not load ${BOUNDARIES_URL}`);
+        }
+        return response.json();
+      });
+    }
+
+    const map = createMap();
+    map.addControl(new maplibregl.NavigationControl(), "top-left");
+
+    map.on("load", () => {
+      addCategoryLayers(map, LOCATIONS);
+      bindPopups(map, LOCATIONS);
+
+      loadBoundaries()
+        .then((boundaries) => {
+          addBoundaryLayers(map, boundaries);
+          applyMapExtent(map, boundaryExtent(boundaries, BOUNDARY_PADDING_DEGREES));
+        })
+        .catch((error) => {
+          console.error(error);
+        });
+    });
+  </script>
+</body>
+</html>
