@@ -13,3 +13,8 @@ A repository to hold all public web maps, for hosting as iframes across our webs
 * project scripts in `maps/*project name*/scripts`
 * common shared data in root `shared_data` (boundaries, POIs etc) to be used across projects
 * use `uv` for python `.venv` management
+
+
+## local server can be run with:
+* `cd maps/<project name>`
+* `uv run python -m http.server 8000`
