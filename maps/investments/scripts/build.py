@@ -6,9 +6,11 @@ from urllib.parse import parse_qs, urlparse
 
 import pandas as pd
 
+MAP_PROVIDER = "mapbox"
+MAPBOX_STYLE_URL_KEY = "MAPBOX_STYLE_URL_FRANK"
+
 CONFIG_KEYS = (
-    "MAP_PROVIDER",
-    "MAPBOX_STYLE_URL",
+    MAPBOX_STYLE_URL_KEY,
     "MAPBOX_ACCESS_TOKEN",
     "OS_VTS_API_ENDPOINT",
     "OS_VTS_STYLE_URL",
@@ -76,14 +78,10 @@ def parse_os_api_key(endpoint: str) -> str:
 
 
 def build_map_config(env: dict[str, str]) -> dict:
-    provider = env.get("MAP_PROVIDER", "mapbox").lower()
-    if provider not in {"mapbox", "os"}:
-        raise ValueError("MAP_PROVIDER must be 'mapbox' or 'os'")
-
     return {
-        "provider": provider,
+        "provider": MAP_PROVIDER,
         "mapbox": {
-            "styleUrl": env.get("MAPBOX_STYLE_URL", ""),
+            "styleUrl": env.get(MAPBOX_STYLE_URL_KEY, ""),
         },
         "os": {
             "styleUrl": env.get("OS_VTS_STYLE_URL", ""),

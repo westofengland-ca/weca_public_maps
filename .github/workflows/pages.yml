@@ -29,12 +29,19 @@ jobs:
 
       - name: Build investments map
         env:
-          MAP_PROVIDER: ${{ vars.MAP_PROVIDER }}
-          MAPBOX_STYLE_URL: ${{ vars.MAPBOX_STYLE_URL }}
+          MAPBOX_STYLE_URL_FRANK: ${{ vars.MAPBOX_STYLE_URL_FRANK }}
           MAPBOX_ACCESS_TOKEN: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
           OS_VTS_API_ENDPOINT: ${{ secrets.OS_VTS_API_ENDPOINT }}
           OS_VTS_STYLE_URL: ${{ vars.OS_VTS_STYLE_URL }}
         run: python maps/investments/scripts/build.py
+
+      - name: Build data lab map
+        env:
+          MAPBOX_STYLE_URL_LIGHT2D: ${{ vars.MAPBOX_STYLE_URL_LIGHT2D }}
+          MAPBOX_ACCESS_TOKEN: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
+          OS_VTS_API_ENDPOINT: ${{ secrets.OS_VTS_API_ENDPOINT }}
+          OS_VTS_STYLE_URL: ${{ vars.OS_VTS_STYLE_URL }}
+        run: python maps/data_lab/scripts/build.py
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -18,3 +18,16 @@ A repository to hold all public web maps, for hosting as iframes across our webs
 ## local server can be run with:
 * `cd maps/<project name>`
 * `uv run python -m http.server 8000`
+
+## branding
+
+### G.S. colours
+* Yellow. HEX: #FFF200
+* Purple. HEX: #590075
+* Charcoal. HEX: #58595b
+
+
+### G.S. font
+font-family: 'Avenir';
+font-style: normal;
+font-weight: 500;

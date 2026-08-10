@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Lab</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+    crossorigin=""
+  />
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      font-family: Avenir, "Trebuchet MS", sans-serif;
+    }
+
+    #map {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Popup: Charcoal background, Yellow text */
+    .maplibregl-popup-content {
+      background-color: #58595b;
+      color: #FFF200;
+      font-family: Avenir, "Trebuchet MS", sans-serif;
+      font-weight: 500;
+      padding: 12px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      line-height: 1.5;
+      min-width: 200px;
+    }
+
+    .maplibregl-popup-content strong {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 8px;
+    }
+
+    .maplibregl-popup-content table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .maplibregl-popup-content td {
+      padding: 2px 0;
+    }
+
+    .maplibregl-popup-content td.val {
+      text-align: right;
+      padding-left: 16px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .maplibregl-popup-close-button {
+      color: #FFF200;
+      font-size: 16px;
+    }
+
+    /* Popup tip/arrow colour matches background for all anchor positions */
+    .maplibregl-popup-anchor-top .maplibregl-popup-tip         { border-bottom-color: #58595b; }
+    .maplibregl-popup-anchor-top-left .maplibregl-popup-tip    { border-bottom-color: #58595b; }
+    .maplibregl-popup-anchor-top-right .maplibregl-popup-tip   { border-bottom-color: #58595b; }
+    .maplibregl-popup-anchor-bottom .maplibregl-popup-tip      { border-top-color:    #58595b; }
+    .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip { border-top-color:    #58595b; }
+    .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip{ border-top-color:    #58595b; }
+    .maplibregl-popup-anchor-left .maplibregl-popup-tip        { border-right-color:  #58595b; }
+    .maplibregl-popup-anchor-right .maplibregl-popup-tip       { border-left-color:   #58595b; }
+
+    .ua-label {
+      font-family: Avenir, "Trebuchet MS", sans-serif;
+      font-weight: 500;
+      font-size: 11px;
+      line-height: 1.25;
+      color: #FFF200;
+      text-align: center;
+      white-space: pre-line;
+      pointer-events: none;
+      max-width: 140px;
+      text-shadow: 0 0 6px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script
+    src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
+    crossorigin=""
+  ></script>
+  <script src="config.local.js"></script>
+  <script>
+    // Basemap provider and credentials are injected from .env by maps/data_lab/scripts/build.py
+
+    // >>> GENERATED_MAP_CONFIG
+    const MAP_CONFIG = {
+      "provider": "mapbox",
+      "mapbox": {
+        "styleUrl": "mapbox://styles/mapbox/dark-v11"
+      },
+      "os": {
+        "styleUrl": "",
+        "vtsBase": "https://api.os.uk/maps/vector/v1/vts"
+      }
+    }
+    // <<< GENERATED_MAP_CONFIG
+
+    const MAP_SECRETS = window.MAP_SECRETS || {
+      mapboxAccessToken: "",
+      osApiKey: "",
+    };
+
+    const BOUNDARIES_URL = "data/ua_boundaries.geojson";
+    const BOUNDARY_PADDING_DEGREES = 0.3;
+
+    function iterPositions(coordinates, callback) {
+      if (typeof coordinates[0] === "number") {
+        callback(coordinates);
+        return;
+      }
+      coordinates.forEach((part) => iterPositions(part, callback));
+    }
+
+    function boundaryExtent(geojson, padding) {
+      let minLon = Infinity, minLat = Infinity;
+      let maxLon = -Infinity, maxLat = -Infinity;
+      geojson.features.forEach((feature) => {
+        iterPositions(feature.geometry.coordinates, ([lon, lat]) => {
+          minLon = Math.min(minLon, lon);
+          minLat = Math.min(minLat, lat);
+          maxLon = Math.max(maxLon, lon);
+          maxLat = Math.max(maxLat, lat);
+        });
+      });
+      return [
+        [minLon - padding, minLat - padding],
+        [maxLon + padding, maxLat + padding],
+      ];
+    }
+
+    function applyMapExtent(map, mapBounds) {
+      const bounds = new maplibregl.LngLatBounds(mapBounds[0], mapBounds[1]);
+      map.setMaxBounds(bounds);
+      map.fitBounds(bounds, { padding: 20, maxZoom: 12 });
+    }
+
+    function mapboxAccessToken() {
+      return MAP_SECRETS.mapboxAccessToken;
+    }
+
+    function resolveMapboxStyleUrl() {
+      const { styleUrl } = MAP_CONFIG.mapbox;
+      const token = mapboxAccessToken();
+      if (styleUrl.startsWith("mapbox://styles/")) {
+        const path = styleUrl.replace("mapbox://styles/", "");
+        return `https://api.mapbox.com/styles/v1/${path}?access_token=${token}`;
+      }
+      if (styleUrl.includes("access_token=")) return styleUrl;
+      const separator = styleUrl.includes("?") ? "&" : "?";
+      return `${styleUrl}${separator}access_token=${token}`;
+    }
+
+    function resolveOsStyleUrl() {
+      if (MAP_CONFIG.os.styleUrl) return MAP_CONFIG.os.styleUrl;
+      return `${MAP_CONFIG.os.vtsBase}/resources/styles?srs=3857`;
+    }
+
+    function withMapboxToken(url) {
+      if (url.includes("access_token=")) return url;
+      const separator = url.includes("?") ? "&" : "?";
+      return `${url}${separator}access_token=${mapboxAccessToken()}`;
+    }
+
+    function rewriteMapboxRequest(url) {
+      if (url.startsWith("mapbox://")) {
+        const path = url.slice("mapbox://".length);
+        if (path.startsWith("styles/"))  return { url: withMapboxToken(`https://api.mapbox.com/styles/v1/${path.slice(7)}`) };
+        if (path.startsWith("sprites/")) return { url: withMapboxToken(`https://api.mapbox.com/styles/v1/${path.slice(8)}/sprite`) };
+        if (path.startsWith("fonts/"))   return { url: withMapboxToken(`https://api.mapbox.com/fonts/v1/${path.slice(6)}`) };
+        return { url: withMapboxToken(`https://api.mapbox.com/v4/${path}.json?secure`) };
+      }
+      if (
+        (url.includes("api.mapbox.com") || url.includes("tiles.mapbox.com")) &&
+        !url.includes("access_token=")
+      ) {
+        return { url: withMapboxToken(url) };
+      }
+      return { url };
+    }
+
+    function sanitizeMapboxStyle(style) {
+      const clean = JSON.parse(JSON.stringify(style));
+
+      if (clean.terrain === null) delete clean.terrain;
+
+      // Mapbox uses projection.name; MapLibre expects projection.type.
+      if (clean.projection?.name) {
+        clean.projection = { type: clean.projection.name };
+      }
+
+      // Strip Mapbox-only layer properties.
+      if (Array.isArray(clean.layers)) {
+        clean.layers = clean.layers.map(({ name, slot, ...layer }) => layer);
+      }
+
+      if (clean.imports?.length) {
+        console.warn(
+          "This Mapbox style uses Standard-style imports. MapLibre cannot resolve " +
+          "imported basemaps — use a classic monolithic style, or mapbox-gl-js."
+        );
+      }
+
+      return clean;
+    }
+
+    async function fetchMapboxStyle() {
+      const response = await fetch(resolveMapboxStyleUrl());
+      if (!response.ok) {
+        throw new Error(`Could not load Mapbox style (${response.status})`);
+      }
+      return sanitizeMapboxStyle(await response.json());
+    }
+
+    function createMapboxMap(style) {
+      return new maplibregl.Map({
+        container: "map",
+        style,
+        center: [-2.55, 51.42],
+        zoom: 9,
+        validateStyle: false,
+        transformRequest: rewriteMapboxRequest,
+      });
+    }
+
+    function createOsMap() {
+      return new maplibregl.Map({
+        container: "map",
+        style: resolveOsStyleUrl(),
+        center: [-2.55, 51.42],
+        zoom: 9,
+        maxZoom: 20,
+        transformRequest: (url) => {
+          if (!url.includes("api.os.uk")) return { url };
+          let requestUrl = url;
+          if (!requestUrl.includes("key=")) {
+            const separator = requestUrl.includes("?") ? "&" : "?";
+            requestUrl = `${requestUrl}${separator}key=${MAP_SECRETS.osApiKey}`;
+          }
+          if (!requestUrl.includes("srs=")) requestUrl = `${requestUrl}&srs=3857`;
+          return { url: requestUrl };
+        },
+      });
+    }
+
+    async function createMap() {
+      if (MAP_CONFIG.provider === "os") {
+        return createOsMap();
+      }
+      return createMapboxMap(await fetchMapboxStyle());
+    }
+
+    function fmt(n) {
+      return n != null ? Number(n).toLocaleString("en-GB") : "—";
+    }
+
+    function popupHtml(props) {
+      return (
+        `<strong>${props.name}</strong>` +
+        `<table>` +
+        `<tr><td>Population</td>    <td class="val">${fmt(props.Population)}</td></tr>` +
+        `<tr><td>Businesses</td>    <td class="val">${fmt(props["Business count"])}</td></tr>` +
+        `<tr><td>Employment</td>    <td class="val">${fmt(props.Employment)}</td></tr>` +
+        `<tr><td>Dwellings</td>     <td class="val">${fmt(props["Dwelling stock"])}</td></tr>` +
+        `</table>`
+      );
+    }
+
+    function addUaLabels(map, boundaries) {
+      boundaries.features.forEach((feature) => {
+        const props = feature.properties;
+        const label = props.label || props.name || "";
+        const lon = props.centroid_lon;
+        const lat = props.centroid_lat;
+        if (lon == null || lat == null || !label) return;
+
+        const element = document.createElement("div");
+        element.className = "ua-label";
+        element.textContent = label;
+
+        new maplibregl.Marker({ element, anchor: "center" })
+          .setLngLat([lon, lat])
+          .addTo(map);
+      });
+    }
+
+    let hoveredFeatureId = null;
+
+    createMap()
+      .then((map) => {
+        map.addControl(new maplibregl.NavigationControl(), "top-left");
+
+        map.on("load", () => {
+          fetch(BOUNDARIES_URL)
+            .then((r) => {
+              if (!r.ok) throw new Error(`Could not load ${BOUNDARIES_URL}`);
+              return r.json();
+            })
+            .then((boundaries) => {
+              map.addSource("ua-boundaries", {
+                type: "geojson",
+                data: boundaries,
+                promoteId: "id",
+              });
+
+              // Transparent fill — needed so the polygon interior is clickable/hoverable
+              map.addLayer({
+                id: "ua-fill",
+                type: "fill",
+                source: "ua-boundaries",
+                paint: {
+                  "fill-color": "#FFF200",
+                  "fill-opacity": [
+                    "case",
+                    ["boolean", ["feature-state", "hover"], false],
+                    0.15,
+                    0,
+                  ],
+                },
+              });
+
+              map.addLayer({
+                id: "ua-line-glow",
+                type: "line",
+                source: "ua-boundaries",
+                paint: {
+                  "line-color": "#FFF200",
+                  "line-width": 5,
+                  "line-opacity": 0.2,
+                  "line-blur": 2.5,
+                },
+              });
+
+              map.addLayer({
+                id: "ua-line",
+                type: "line",
+                source: "ua-boundaries",
+                paint: {
+                  "line-color": "#FFF200",
+                  "line-width": 0.75,
+                  "line-opacity": 0.85,
+                },
+              });
+
+              addUaLabels(map, boundaries);
+
+              applyMapExtent(map, boundaryExtent(boundaries, BOUNDARY_PADDING_DEGREES));
+
+              map.on("mousemove", "ua-fill", (e) => {
+                if (e.features.length === 0) return;
+                if (hoveredFeatureId !== null) {
+                  map.setFeatureState(
+                    { source: "ua-boundaries", id: hoveredFeatureId },
+                    { hover: false }
+                  );
+                }
+                hoveredFeatureId = e.features[0].id;
+                map.setFeatureState(
+                  { source: "ua-boundaries", id: hoveredFeatureId },
+                  { hover: true }
+                );
+                map.getCanvas().style.cursor = "pointer";
+              });
+
+              map.on("mouseleave", "ua-fill", () => {
+                if (hoveredFeatureId !== null) {
+                  map.setFeatureState(
+                    { source: "ua-boundaries", id: hoveredFeatureId },
+                    { hover: false }
+                  );
+                }
+                hoveredFeatureId = null;
+                map.getCanvas().style.cursor = "";
+              });
+
+              map.on("click", "ua-fill", (e) => {
+                new maplibregl.Popup()
+                  .setLngLat(e.lngLat)
+                  .setHTML(popupHtml(e.features[0].properties))
+                  .addTo(map);
+              });
+            })
+            .catch((error) => {
+              console.error(error);
+            });
+        });
+      })
+      .catch((error) => {
+        console.error(error);
+      });
+  </script>
+</body>
+</html>
