@@ -153,6 +153,9 @@
 
     function resolveMapboxStyleUrl() {
       const { styleUrl } = MAP_CONFIG.mapbox;
+      if (!styleUrl) {
+        throw new Error("Mapbox style URL is missing — check the map's build env var is set in CI.");
+      }
       const token = mapboxAccessToken();
       if (styleUrl.startsWith("mapbox://styles/")) {
         const path = styleUrl.replace("mapbox://styles/", "");
