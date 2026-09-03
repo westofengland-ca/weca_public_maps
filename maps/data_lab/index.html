@@ -16,9 +16,29 @@
       font-family: Avenir, "Trebuchet MS", sans-serif;
     }
 
+    #map-wrapper {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
     #map {
       width: 100%;
       height: 100%;
+    }
+
+    #inset-map {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      width: 150px;
+      height: 190px;
+      z-index: 2;
+      border: 2px solid #58595b;
+      border-radius: 4px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+      pointer-events: none;
     }
 
     /* Popup: Charcoal background, Yellow text */
@@ -85,7 +105,10 @@
   </style>
 </head>
 <body>
-  <div id="map"></div>
+  <div id="map-wrapper">
+    <div id="map"></div>
+    <div id="inset-map" aria-hidden="true"></div>
+  </div>
 
   <script
     src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
@@ -115,6 +138,7 @@
 
     const BOUNDARIES_URL = "data/ua_boundaries.geojson";
     const BOUNDARY_PADDING_DEGREES = 0.3;
+    const INSET_BOUNDS = [[-5.7, 49.9], [1.8, 55.8]];
 
     function iterPositions(coordinates, callback) {
       if (typeof coordinates[0] === "number") {
@@ -227,15 +251,73 @@
       return sanitizeMapboxStyle(await response.json());
     }
 
-    function createMapboxMap(style) {
+    function bboxToGeoJSON(bounds) {
+      const [[minLon, minLat], [maxLon, maxLat]] = bounds;
+      return {
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [[
+            [minLon, minLat],
+            [maxLon, minLat],
+            [maxLon, maxLat],
+            [minLon, maxLat],
+            [minLon, minLat],
+          ]],
+        },
+        properties: {},
+      };
+    }
+
+    function createMapboxMap(style, container = "map") {
       return new maplibregl.Map({
-        container: "map",
+        container,
         style,
         center: [-2.55, 51.42],
         zoom: 9,
         validateStyle: false,
         transformRequest: rewriteMapboxRequest,
       });
+    }
+
+    function createInsetMap(style, regionBounds) {
+      const inset = new maplibregl.Map({
+        container: "inset-map",
+        style,
+        bounds: INSET_BOUNDS,
+        fitBoundsOptions: { padding: 10, animate: false },
+        interactive: false,
+        validateStyle: false,
+        transformRequest: rewriteMapboxRequest,
+        attributionControl: false,
+      });
+
+      inset.scrollZoom.disable();
+      inset.boxZoom.disable();
+      inset.dragRotate.disable();
+      inset.dragPan.disable();
+      inset.keyboard.disable();
+      inset.doubleClickZoom.disable();
+      inset.touchZoomRotate.disable();
+
+      inset.on("load", () => {
+        inset.addSource("region-extent", {
+          type: "geojson",
+          data: bboxToGeoJSON(regionBounds),
+        });
+
+        inset.addLayer({
+          id: "region-extent-line",
+          type: "line",
+          source: "region-extent",
+          paint: {
+            "line-color": "#FFF200",
+            "line-width": 2,
+          },
+        });
+      });
+
+      return inset;
     }
 
     function createOsMap() {
@@ -258,11 +340,11 @@
       });
     }
 
-    async function createMap() {
+    async function createMainMap(style) {
       if (MAP_CONFIG.provider === "os") {
         return createOsMap();
       }
-      return createMapboxMap(await fetchMapboxStyle());
+      return createMapboxMap(style);
     }
 
     function fmt(n) {
@@ -299,11 +381,19 @@
       });
     }
 
+    async function loadBasemapStyle() {
+      if (MAP_CONFIG.provider === "os") {
+        return null;
+      }
+      return fetchMapboxStyle();
+    }
+
     let hoveredFeatureId = null;
 
-    createMap()
-      .then((map) => {
-        map.addControl(new maplibregl.NavigationControl(), "top-left");
+    loadBasemapStyle()
+      .then((style) => createMainMap(style).then((map) => ({ map, style })))
+      .then(({ map, style }) => {
+        map.addControl(new maplibregl.NavigationControl(), "top-right");
 
         map.on("load", () => {
           fetch(BOUNDARIES_URL)
@@ -335,13 +425,13 @@
               });
 
               map.addLayer({
-                id: "ua-line-glow",
+                id: "ua-line-shadow",
                 type: "line",
                 source: "ua-boundaries",
                 paint: {
-                  "line-color": "#FFF200",
+                  "line-color": "#000000",
                   "line-width": 5,
-                  "line-opacity": 0.2,
+                  "line-opacity": 0.4,
                   "line-blur": 2.5,
                 },
               });
@@ -352,14 +442,19 @@
                 source: "ua-boundaries",
                 paint: {
                   "line-color": "#FFF200",
-                  "line-width": 0.75,
-                  "line-opacity": 0.85,
+                  "line-width": 1.75,
+                  "line-opacity": 0.95,
                 },
               });
 
               addUaLabels(map, boundaries);
 
+              const regionBounds = boundaryExtent(boundaries, 0);
               applyMapExtent(map, boundaryExtent(boundaries, BOUNDARY_PADDING_DEGREES));
+
+              if (style) {
+                createInsetMap(style, regionBounds);
+              }
 
               map.on("mousemove", "ua-fill", (e) => {
                 if (e.features.length === 0) return;
