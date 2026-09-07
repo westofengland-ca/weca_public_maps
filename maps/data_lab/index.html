@@ -41,6 +41,12 @@
       pointer-events: none;
     }
 
+    @media (max-width: 768px) {
+      #inset-map {
+        display: none;
+      }
+    }
+
     /* Popup: Charcoal background, Yellow text */
     .maplibregl-popup-content {
       background-color: #58595b;
@@ -73,6 +79,13 @@
       text-align: right;
       padding-left: 16px;
       font-variant-numeric: tabular-nums;
+    }
+
+    .popup-source {
+      margin: 10px 0 0;
+      font-size: 10px;
+      line-height: 1.3;
+      color: #FFF200;
     }
 
     .maplibregl-popup-close-button {
@@ -139,6 +152,8 @@
     const BOUNDARIES_URL = "data/ua_boundaries.geojson";
     const BOUNDARY_PADDING_DEGREES = 0.3;
     const INSET_BOUNDS = [[-5.7, 49.9], [1.8, 55.8]];
+    const POPUP_SOURCE =
+      '<p class="popup-source">Source: Office for National Statistics (ONS) 2024-2026</p>';
 
     function iterPositions(coordinates, callback) {
       if (typeof coordinates[0] === "number") {
@@ -359,7 +374,8 @@
         `<tr><td>Businesses</td>    <td class="val">${fmt(props["Business count"])}</td></tr>` +
         `<tr><td>Employment</td>    <td class="val">${fmt(props.Employment)}</td></tr>` +
         `<tr><td>Dwellings</td>     <td class="val">${fmt(props["Dwelling stock"])}</td></tr>` +
-        `</table>`
+        `</table>` +
+        POPUP_SOURCE
       );
     }
 
