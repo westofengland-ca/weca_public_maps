@@ -108,12 +108,12 @@
       font-weight: 500;
       font-size: 11px;
       line-height: 1.25;
-      color: #FFF200;
+      color: #0d8341;
       text-align: center;
       white-space: pre-line;
       pointer-events: none;
       max-width: 140px;
-      text-shadow: 0 0 6px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
+      /* text-shadow: 0 0 6px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9); */
     }
   </style>
 </head>
@@ -127,6 +127,10 @@
     src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
     crossorigin=""
   ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js"
+    crossorigin=""
+  ></script>
   <script src="config.local.js"></script>
   <script>
     // Basemap provider and credentials are injected from .env by maps/data_lab/scripts/build.py
@@ -135,7 +139,7 @@
     const MAP_CONFIG = {
       "provider": "mapbox",
       "mapbox": {
-        "styleUrl": "mapbox://styles/mapbox/dark-v11"
+        "styleUrl": "mapbox://styles/mapbox/light-v11"
       },
       "os": {
         "styleUrl": "",
@@ -150,8 +154,20 @@
     };
 
     const BOUNDARIES_URL = "data/ua_boundaries.geojson";
-    const BOUNDARY_PADDING_DEGREES = 0.3;
+    const BOUNDARY_PADDING_DEGREES = 0.4;
     const INSET_BOUNDS = [[-5.7, 49.9], [1.8, 55.8]];
+    const MASK_SIMPLIFY_TOLERANCE = 0.0005;
+    const BOUNDARY_LINE_SIMPLIFY_TOLERANCE = 0.0005;
+    const MASK_BUFFER_KM = 0.01;
+    const SHADOW_GRADIENT_STEPS_KM = [
+      { to: 0.04, opacity: 0.42 },
+      { to: 0.09, opacity: 0.30 },
+      { to: 0.16, opacity: 0.20 },
+      { to: 0.25, opacity: 0.13 },
+      { to: 0.36, opacity: 0.08 },
+      { to: 0.50, opacity: 0.04 },
+      { to: 0.70, opacity: 0.015 },
+    ];
     const POPUP_SOURCE =
       '<p class="popup-source">Source: Office for National Statistics (ONS) 2024-2026</p>';
 
@@ -284,12 +300,152 @@
       };
     }
 
+    function exteriorRings(geometry) {
+      if (geometry.type === "Polygon") {
+        return [geometry.coordinates[0]];
+      }
+      if (geometry.type === "MultiPolygon") {
+        return geometry.coordinates.map((polygon) => polygon[0]);
+      }
+      throw new Error(`Unsupported geometry type: ${geometry.type}`);
+    }
+
+    function dissolveUaRegion(features) {
+      const cleaned = features.map((feature) => turf.cleanCoords(feature));
+      if (cleaned.length === 1) return cleaned[0];
+
+      let merged = cleaned[0];
+      for (let i = 1; i < cleaned.length; i += 1) {
+        const result = turf.union(turf.featureCollection([merged, cleaned[i]]));
+        if (result) merged = result;
+      }
+      return merged;
+    }
+
+    function simplifyUaRegion(region) {
+      return turf.simplify(region, {
+        tolerance: MASK_SIMPLIFY_TOLERANCE,
+        highQuality: true,
+      });
+    }
+
+    function simplifyBoundaryLines(geojson) {
+      return {
+        type: "FeatureCollection",
+        features: geojson.features.map((feature) =>
+          turf.simplify(feature, {
+            tolerance: BOUNDARY_LINE_SIMPLIFY_TOLERANCE,
+            highQuality: true,
+          })
+        ),
+      };
+    }
+
+    function prepareMaskRegion(features) {
+      const buffered = features.map((feature) =>
+        turf.buffer(turf.cleanCoords(feature), MASK_BUFFER_KM, { units: "kilometers" })
+      );
+      return simplifyUaRegion(dissolveUaRegion(buffered));
+    }
+
+    function buildShadowGradientRings(region) {
+      const rings = [];
+      let fromKm = 0;
+
+      for (const step of SHADOW_GRADIENT_STEPS_KM) {
+        const outer = turf.buffer(region, step.to, { units: "kilometers" });
+        const inner = fromKm === 0
+          ? region
+          : turf.buffer(region, fromKm, { units: "kilometers" });
+        if (!outer?.geometry || !inner?.geometry) break;
+
+        const ring = turf.difference(turf.featureCollection([outer, inner]));
+        if (ring?.geometry) {
+          rings.push({ data: ring, opacity: step.opacity });
+        }
+        fromKm = step.to;
+      }
+
+      return rings;
+    }
+
+    function addShadowGradientLayers(map, region) {
+      buildShadowGradientRings(region).forEach((ring, index) => {
+        map.addSource(`ua-edge-shadow-${index}`, {
+          type: "geojson",
+          data: ring.data,
+        });
+
+        map.addLayer({
+          id: `ua-edge-shadow-${index}`,
+          type: "fill",
+          source: `ua-edge-shadow-${index}`,
+          paint: {
+            "fill-color": "#000000",
+            "fill-opacity": ring.opacity,
+          },
+        });
+      });
+    }
+
+    function buildOutsideMask(geojson, padding, dissolved) {
+      const [[minLon, minLat], [maxLon, maxLat]] = boundaryExtent(geojson, padding);
+      const outerRing = [
+        [minLon, minLat],
+        [maxLon, minLat],
+        [maxLon, maxLat],
+        [minLon, maxLat],
+        [minLon, minLat],
+      ];
+
+      const holes = [];
+      exteriorRings(dissolved.geometry).forEach((ring) => {
+        holes.push(ring.slice().reverse());
+      });
+
+      return {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Polygon",
+          coordinates: [outerRing, ...holes],
+        },
+      };
+    }
+
+    function addOutsideMaskLayers(map, boundaries) {
+      const maskRegion = prepareMaskRegion(boundaries.features);
+      const outsideMask = buildOutsideMask(
+        boundaries,
+        BOUNDARY_PADDING_DEGREES,
+        maskRegion
+      );
+
+      map.addSource("ua-outside-mask", {
+        type: "geojson",
+        data: outsideMask,
+      });
+
+      map.addLayer({
+        id: "ua-outside-mask-fill",
+        type: "fill",
+        source: "ua-outside-mask",
+        paint: {
+          "fill-color": "#000000",
+          "fill-opacity": 0.25,
+        },
+      });
+
+      addShadowGradientLayers(map, maskRegion);
+    }
+
     function createMapboxMap(style, container = "map") {
       return new maplibregl.Map({
         container,
         style,
         center: [-2.55, 51.42],
         zoom: 9,
+        maxZoom: 12,
         validateStyle: false,
         transformRequest: rewriteMapboxRequest,
       });
@@ -326,7 +482,7 @@
           type: "line",
           source: "region-extent",
           paint: {
-            "line-color": "#FFF200",
+            "line-color": "#0d8341",
             "line-width": 2,
           },
         });
@@ -424,13 +580,24 @@
                 promoteId: "id",
               });
 
+              map.addSource("ua-boundaries-lines", {
+                type: "geojson",
+                data: simplifyBoundaryLines(boundaries),
+              });
+
+              try {
+                addOutsideMaskLayers(map, boundaries);
+              } catch (error) {
+                console.error("Could not build outside mask layers:", error);
+              }
+
               // Transparent fill — needed so the polygon interior is clickable/hoverable
               map.addLayer({
                 id: "ua-fill",
                 type: "fill",
                 source: "ua-boundaries",
                 paint: {
-                  "fill-color": "#FFF200",
+                  "fill-color": "#0d8341",
                   "fill-opacity": [
                     "case",
                     ["boolean", ["feature-state", "hover"], false],
@@ -440,24 +607,24 @@
                 },
               });
 
-              map.addLayer({
-                id: "ua-line-shadow",
-                type: "line",
-                source: "ua-boundaries",
-                paint: {
-                  "line-color": "#000000",
-                  "line-width": 5,
-                  "line-opacity": 0.4,
-                  "line-blur": 2.5,
-                },
-              });
+              // map.addLayer({
+              //   id: "ua-line-shadow",
+              //   type: "line",
+              //   source: "ua-boundaries",
+              //   paint: {
+              //     "line-color": "#000000",
+              //     "line-width": 5,
+              //     "line-opacity": 0.4,
+              //     "line-blur": 2.5,
+              //   },
+              // });
 
               map.addLayer({
                 id: "ua-line",
                 type: "line",
-                source: "ua-boundaries",
+                source: "ua-boundaries-lines",
                 paint: {
-                  "line-color": "#FFF200",
+                  "line-color": "#0d8341",
                   "line-width": 1.75,
                   "line-opacity": 0.95,
                 },

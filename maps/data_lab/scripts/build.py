@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pandas as pd
 
 MAP_PROVIDER = "mapbox"
-MAPBOX_STYLE_URL_KEY = "MAPBOX_STYLE_URL_DARK"
+MAPBOX_STYLE_URL_KEY = "MAPBOX_STYLE_URL_LIGHT"
 
 CONFIG_KEYS = (
     MAPBOX_STYLE_URL_KEY,

@@ -37,7 +37,7 @@ jobs:
 
       - name: Build data lab map
         env:
-          MAPBOX_STYLE_URL_DARK: ${{ vars.MAPBOX_STYLE_URL_DARK }}
+          MAPBOX_STYLE_URL_LIGHT: ${{ vars.MAPBOX_STYLE_URL_LIGHT }}
           MAPBOX_ACCESS_TOKEN: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
           OS_VTS_API_ENDPOINT: ${{ secrets.OS_VTS_API_ENDPOINT }}
           OS_VTS_STYLE_URL: ${{ vars.OS_VTS_STYLE_URL }}
