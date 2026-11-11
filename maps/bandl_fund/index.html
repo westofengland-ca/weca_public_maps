@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>B&amp;L Fund</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+    crossorigin=""
+  />
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      font-family: Avenir, "Trebuchet MS", sans-serif;
+    }
+
+    #map-wrapper {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    #map {
+      width: 100%;
+      height: 100%;
+    }
+
+    #inset-map {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      width: 150px;
+      height: 190px;
+      z-index: 2;
+      border: 2px solid #58595b;
+      border-radius: 4px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    @media (max-width: 768px) {
+      #inset-map {
+        display: none;
+      }
+    }
+
+    .ua-label {
+      font-family: Avenir, "Trebuchet MS", sans-serif;
+      font-weight: 500;
+      font-size: 11px;
+      line-height: 1.25;
+      color: #0d8341;
+      text-align: center;
+      white-space: pre-line;
+      pointer-events: none;
+      max-width: 140px;
+      /* text-shadow: 0 0 6px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9); */
+    }
+  </style>
+</head>
+<body>
+  <div id="map-wrapper">
+    <div id="map"></div>
+    <div id="inset-map" aria-hidden="true"></div>
+  </div>
+
+  <script
+    src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
+    crossorigin=""
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js"
+    crossorigin=""
+  ></script>
+  <script src="config.local.js"></script>
+  <script>
+    // Basemap provider and credentials are injected from .env by maps/bandl_fund/scripts/build.py
+
+    // >>> GENERATED_MAP_CONFIG
+    const MAP_CONFIG = {
+      "provider": "mapbox",
+      "mapbox": {
+        "styleUrl": "mapbox://styles/mapbox/light-v11"
+      },
+      "os": {
+        "styleUrl": "",
+        "vtsBase": "https://api.os.uk/maps/vector/v1/vts"
+      }
+    }
+    // <<< GENERATED_MAP_CONFIG
+
+    const MAP_SECRETS = window.MAP_SECRETS || {
+      mapboxAccessToken: "",
+      osApiKey: "",
+    };
+
+    const BOUNDARIES_URL = "data/ua_boundaries.geojson";
+    const STOPS_URL = "data/proposed_stops.geojson";
+    const BOUNDARY_PADDING_DEGREES = 0.4;
+    const INSET_BOUNDS = [[-5.7, 49.9], [1.8, 55.8]];
+    const MASK_SIMPLIFY_TOLERANCE = 0.0005;
+    const BOUNDARY_LINE_SIMPLIFY_TOLERANCE = 0.0005;
+    const MASK_BUFFER_KM = 0.01;
+    const SHADOW_GRADIENT_STEPS_KM = [
+      { to: 0.04, opacity: 0.42 },
+      { to: 0.09, opacity: 0.30 },
+      { to: 0.16, opacity: 0.20 },
+      { to: 0.25, opacity: 0.13 },
+      { to: 0.36, opacity: 0.08 },
+      { to: 0.50, opacity: 0.04 },
+      { to: 0.70, opacity: 0.015 },
+    ];
+    function iterPositions(coordinates, callback) {
+      if (typeof coordinates[0] === "number") {
+        callback(coordinates);
+        return;
+      }
+      coordinates.forEach((part) => iterPositions(part, callback));
+    }
+
+    function boundaryExtent(geojson, padding) {
+      let minLon = Infinity, minLat = Infinity;
+      let maxLon = -Infinity, maxLat = -Infinity;
+      geojson.features.forEach((feature) => {
+        iterPositions(feature.geometry.coordinates, ([lon, lat]) => {
+          minLon = Math.min(minLon, lon);
+          minLat = Math.min(minLat, lat);
+          maxLon = Math.max(maxLon, lon);
+          maxLat = Math.max(maxLat, lat);
+        });
+      });
+      return [
+        [minLon - padding, minLat - padding],
+        [maxLon + padding, maxLat + padding],
+      ];
+    }
+
+    function applyMapExtent(map, mapBounds) {
+      const bounds = new maplibregl.LngLatBounds(mapBounds[0], mapBounds[1]);
+      map.setMaxBounds(bounds);
+      map.fitBounds(bounds, { padding: 20, maxZoom: 18 });
+    }
+
+    function mapboxAccessToken() {
+      return MAP_SECRETS.mapboxAccessToken;
+    }
+
+    function resolveMapboxStyleUrl() {
+      const { styleUrl } = MAP_CONFIG.mapbox;
+      if (!styleUrl) {
+        throw new Error("Mapbox style URL is missing — check the map's build env var is set in CI.");
+      }
+      const token = mapboxAccessToken();
+      if (styleUrl.startsWith("mapbox://styles/")) {
+        const path = styleUrl.replace("mapbox://styles/", "");
+        return `https://api.mapbox.com/styles/v1/${path}?access_token=${token}`;
+      }
+      if (styleUrl.includes("access_token=")) return styleUrl;
+      const separator = styleUrl.includes("?") ? "&" : "?";
+      return `${styleUrl}${separator}access_token=${token}`;
+    }
+
+    function resolveOsStyleUrl() {
+      if (MAP_CONFIG.os.styleUrl) return MAP_CONFIG.os.styleUrl;
+      return `${MAP_CONFIG.os.vtsBase}/resources/styles?srs=3857`;
+    }
+
+    function withMapboxToken(url) {
+      if (url.includes("access_token=")) return url;
+      const separator = url.includes("?") ? "&" : "?";
+      return `${url}${separator}access_token=${mapboxAccessToken()}`;
+    }
+
+    function rewriteMapboxRequest(url) {
+      if (url.startsWith("mapbox://")) {
+        const path = url.slice("mapbox://".length);
+        if (path.startsWith("styles/"))  return { url: withMapboxToken(`https://api.mapbox.com/styles/v1/${path.slice(7)}`) };
+        if (path.startsWith("sprites/")) return { url: withMapboxToken(`https://api.mapbox.com/styles/v1/${path.slice(8)}/sprite`) };
+        if (path.startsWith("fonts/"))   return { url: withMapboxToken(`https://api.mapbox.com/fonts/v1/${path.slice(6)}`) };
+        return { url: withMapboxToken(`https://api.mapbox.com/v4/${path}.json?secure`) };
+      }
+      if (
+        (url.includes("api.mapbox.com") || url.includes("tiles.mapbox.com")) &&
+        !url.includes("access_token=")
+      ) {
+        return { url: withMapboxToken(url) };
+      }
+      return { url };
+    }
+
+    function sanitizeMapboxStyle(style) {
+      const clean = JSON.parse(JSON.stringify(style));
+
+      if (clean.terrain === null) delete clean.terrain;
+
+      // Mapbox uses projection.name; MapLibre expects projection.type.
+      if (clean.projection?.name) {
+        clean.projection = { type: clean.projection.name };
+      }
+
+      // Strip Mapbox-only layer properties.
+      if (Array.isArray(clean.layers)) {
+        clean.layers = clean.layers.map(({ name, slot, ...layer }) => layer);
+      }
+
+      if (clean.imports?.length) {
+        console.warn(
+          "This Mapbox style uses Standard-style imports. MapLibre cannot resolve " +
+          "imported basemaps — use a classic monolithic style, or mapbox-gl-js."
+        );
+      }
+
+      return clean;
+    }
+
+    async function fetchMapboxStyle() {
+      const response = await fetch(resolveMapboxStyleUrl());
+      if (!response.ok) {
+        throw new Error(`Could not load Mapbox style (${response.status})`);
+      }
+      return sanitizeMapboxStyle(await response.json());
+    }
+
+    function bboxToGeoJSON(bounds) {
+      const [[minLon, minLat], [maxLon, maxLat]] = bounds;
+      return {
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [[
+            [minLon, minLat],
+            [maxLon, minLat],
+            [maxLon, maxLat],
+            [minLon, maxLat],
+            [minLon, minLat],
+          ]],
+        },
+        properties: {},
+      };
+    }
+
+    function exteriorRings(geometry) {
+      if (geometry.type === "Polygon") {
+        return [geometry.coordinates[0]];
+      }
+      if (geometry.type === "MultiPolygon") {
+        return geometry.coordinates.map((polygon) => polygon[0]);
+      }
+      throw new Error(`Unsupported geometry type: ${geometry.type}`);
+    }
+
+    function dissolveUaRegion(features) {
+      const cleaned = features.map((feature) => turf.cleanCoords(feature));
+      if (cleaned.length === 1) return cleaned[0];
+
+      let merged = cleaned[0];
+      for (let i = 1; i < cleaned.length; i += 1) {
+        const result = turf.union(turf.featureCollection([merged, cleaned[i]]));
+        if (result) merged = result;
+      }
+      return merged;
+    }
+
+    function simplifyUaRegion(region) {
+      return turf.simplify(region, {
+        tolerance: MASK_SIMPLIFY_TOLERANCE,
+        highQuality: true,
+      });
+    }
+
+    function simplifyBoundaryLines(geojson) {
+      return {
+        type: "FeatureCollection",
+        features: geojson.features.map((feature) =>
+          turf.simplify(feature, {
+            tolerance: BOUNDARY_LINE_SIMPLIFY_TOLERANCE,
+            highQuality: true,
+          })
+        ),
+      };
+    }
+
+    function prepareMaskRegion(features) {
+      const buffered = features.map((feature) =>
+        turf.buffer(turf.cleanCoords(feature), MASK_BUFFER_KM, { units: "kilometers" })
+      );
+      return simplifyUaRegion(dissolveUaRegion(buffered));
+    }
+
+    function buildShadowGradientRings(region) {
+      const rings = [];
+      let fromKm = 0;
+
+      for (const step of SHADOW_GRADIENT_STEPS_KM) {
+        const outer = turf.buffer(region, step.to, { units: "kilometers" });
+        const inner = fromKm === 0
+          ? region
+          : turf.buffer(region, fromKm, { units: "kilometers" });
+        if (!outer?.geometry || !inner?.geometry) break;
+
+        const ring = turf.difference(turf.featureCollection([outer, inner]));
+        if (ring?.geometry) {
+          rings.push({ data: ring, opacity: step.opacity });
+        }
+        fromKm = step.to;
+      }
+
+      return rings;
+    }
+
+    function addShadowGradientLayers(map, region) {
+      buildShadowGradientRings(region).forEach((ring, index) => {
+        map.addSource(`ua-edge-shadow-${index}`, {
+          type: "geojson",
+          data: ring.data,
+        });
+
+        map.addLayer({
+          id: `ua-edge-shadow-${index}`,
+          type: "fill",
+          source: `ua-edge-shadow-${index}`,
+          paint: {
+            "fill-color": "#000000",
+            "fill-opacity": ring.opacity,
+          },
+        });
+      });
+    }
+
+    function buildOutsideMask(geojson, padding, dissolved) {
+      const [[minLon, minLat], [maxLon, maxLat]] = boundaryExtent(geojson, padding);
+      const outerRing = [
+        [minLon, minLat],
+        [maxLon, minLat],
+        [maxLon, maxLat],
+        [minLon, maxLat],
+        [minLon, minLat],
+      ];
+
+      const holes = [];
+      exteriorRings(dissolved.geometry).forEach((ring) => {
+        holes.push(ring.slice().reverse());
+      });
+
+      return {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Polygon",
+          coordinates: [outerRing, ...holes],
+        },
+      };
+    }
+
+    function addOutsideMaskLayers(map, boundaries) {
+      const maskRegion = prepareMaskRegion(boundaries.features);
+      const outsideMask = buildOutsideMask(
+        boundaries,
+        BOUNDARY_PADDING_DEGREES,
+        maskRegion
+      );
+
+      map.addSource("ua-outside-mask", {
+        type: "geojson",
+        data: outsideMask,
+      });
+
+      map.addLayer({
+        id: "ua-outside-mask-fill",
+        type: "fill",
+        source: "ua-outside-mask",
+        paint: {
+          "fill-color": "#000000",
+          "fill-opacity": 0.25,
+        },
+      });
+
+      addShadowGradientLayers(map, maskRegion);
+    }
+
+    function createMapboxMap(style, container = "map") {
+      return new maplibregl.Map({
+        container,
+        style,
+        center: [-2.55, 51.42],
+        zoom: 9,
+        maxZoom: 20,
+        validateStyle: false,
+        transformRequest: rewriteMapboxRequest,
+      });
+    }
+
+    function createInsetMap(style, regionBounds) {
+      const inset = new maplibregl.Map({
+        container: "inset-map",
+        style,
+        bounds: INSET_BOUNDS,
+        fitBoundsOptions: { padding: 10, animate: false },
+        interactive: false,
+        validateStyle: false,
+        transformRequest: rewriteMapboxRequest,
+        attributionControl: false,
+      });
+
+      inset.scrollZoom.disable();
+      inset.boxZoom.disable();
+      inset.dragRotate.disable();
+      inset.dragPan.disable();
+      inset.keyboard.disable();
+      inset.doubleClickZoom.disable();
+      inset.touchZoomRotate.disable();
+
+      inset.on("load", () => {
+        inset.addSource("region-extent", {
+          type: "geojson",
+          data: bboxToGeoJSON(regionBounds),
+        });
+
+        inset.addLayer({
+          id: "region-extent-line",
+          type: "line",
+          source: "region-extent",
+          paint: {
+            "line-color": "#0d8341",
+            "line-width": 2,
+          },
+        });
+      });
+
+      return inset;
+    }
+
+    function createOsMap() {
+      return new maplibregl.Map({
+        container: "map",
+        style: resolveOsStyleUrl(),
+        center: [-2.55, 51.42],
+        zoom: 9,
+        maxZoom: 20,
+        transformRequest: (url) => {
+          if (!url.includes("api.os.uk")) return { url };
+          let requestUrl = url;
+          if (!requestUrl.includes("key=")) {
+            const separator = requestUrl.includes("?") ? "&" : "?";
+            requestUrl = `${requestUrl}${separator}key=${MAP_SECRETS.osApiKey}`;
+          }
+          if (!requestUrl.includes("srs=")) requestUrl = `${requestUrl}&srs=3857`;
+          return { url: requestUrl };
+        },
+      });
+    }
+
+    async function createMainMap(style) {
+      if (MAP_CONFIG.provider === "os") {
+        return createOsMap();
+      }
+      return createMapboxMap(style);
+    }
+
+    function addProposedStops(map, stops) {
+      map.addSource("proposed-stops", {
+        type: "geojson",
+        data: stops,
+        promoteId: "stop_uid",
+      });
+
+      map.addLayer({
+        id: "proposed-stops",
+        type: "circle",
+        source: "proposed-stops",
+        paint: {
+          "circle-radius": [
+            "case",
+            ["boolean", ["feature-state", "hover"], false],
+            9,
+            6,
+          ],
+          "circle-color": "#FFF200",
+          "circle-stroke-color": "#58595B",
+          "circle-stroke-width": 4,
+        },
+      });
+    }
+
+    function wireStopHover(map) {
+      let hoveredStopId = null;
+
+      map.on("mouseenter", "proposed-stops", (e) => {
+        if (e.features.length === 0) return;
+        map.getCanvas().style.cursor = "pointer";
+        if (hoveredStopId !== null) {
+          map.setFeatureState(
+            { source: "proposed-stops", id: hoveredStopId },
+            { hover: false }
+          );
+        }
+        hoveredStopId = e.features[0].id;
+        map.setFeatureState(
+          { source: "proposed-stops", id: hoveredStopId },
+          { hover: true }
+        );
+      });
+
+      map.on("mouseleave", "proposed-stops", () => {
+        if (hoveredStopId !== null) {
+          map.setFeatureState(
+            { source: "proposed-stops", id: hoveredStopId },
+            { hover: false }
+          );
+        }
+        hoveredStopId = null;
+        map.getCanvas().style.cursor = "";
+      });
+    }
+
+    function addUaLabels(map, boundaries) {
+      boundaries.features.forEach((feature) => {
+        const props = feature.properties;
+        const label = props.label || props.name || "";
+        const lon = props.centroid_lon;
+        const lat = props.centroid_lat;
+        if (lon == null || lat == null || !label) return;
+
+        const element = document.createElement("div");
+        element.className = "ua-label";
+        element.textContent = label;
+
+        new maplibregl.Marker({ element, anchor: "center" })
+          .setLngLat([lon, lat])
+          .addTo(map);
+      });
+    }
+
+    async function loadBasemapStyle() {
+      if (MAP_CONFIG.provider === "os") {
+        return null;
+      }
+      return fetchMapboxStyle();
+    }
+
+    loadBasemapStyle()
+      .then((style) => createMainMap(style).then((map) => ({ map, style })))
+      .then(({ map, style }) => {
+        map.addControl(new maplibregl.NavigationControl(), "top-right");
+
+        map.on("load", () => {
+          Promise.all([
+            fetch(BOUNDARIES_URL).then((r) => {
+              if (!r.ok) throw new Error(`Could not load ${BOUNDARIES_URL}`);
+              return r.json();
+            }),
+            fetch(STOPS_URL).then((r) => {
+              if (!r.ok) throw new Error(`Could not load ${STOPS_URL}`);
+              return r.json();
+            }),
+          ])
+            .then(([boundaries, stops]) => {
+              map.addSource("ua-boundaries", {
+                type: "geojson",
+                data: boundaries,
+                promoteId: "id",
+              });
+
+              map.addSource("ua-boundaries-lines", {
+                type: "geojson",
+                data: simplifyBoundaryLines(boundaries),
+              });
+
+              try {
+                addOutsideMaskLayers(map, boundaries);
+              } catch (error) {
+                console.error("Could not build outside mask layers:", error);
+              }
+
+              map.addLayer({
+                id: "ua-line",
+                type: "line",
+                source: "ua-boundaries-lines",
+                paint: {
+                  "line-color": "#0d8341",
+                  "line-width": 1.75,
+                  "line-opacity": 0.95,
+                },
+              });
+
+              addProposedStops(map, stops);
+              wireStopHover(map);
+              addUaLabels(map, boundaries);
+
+              const regionBounds = boundaryExtent(boundaries, 0);
+              applyMapExtent(map, boundaryExtent(boundaries, BOUNDARY_PADDING_DEGREES));
+
+              if (style) {
+                createInsetMap(style, regionBounds);
+              }
+            })
+            .catch((error) => {
+              console.error(error);
+            });
+        });
+      })
+      .catch((error) => {
+        console.error(error);
+      });
+  </script>
+</body>
+</html>

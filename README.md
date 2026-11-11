@@ -13,6 +13,7 @@ A repository to hold all public web maps, for hosting as iframes across our webs
 * project scripts in `maps/*project name*/scripts`
 * common shared data in root `shared_data` (boundaries, POIs etc) to be used across projects
 * use `uv` for python `.venv` management
+* all data should be EPSG:4326 where possible to avoid re-projection overhead, and use lat lon coordinates
 
 
 ## local server can be run with:
