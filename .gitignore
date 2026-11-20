@@ -221,3 +221,4 @@ __marimo__/
 **/config.local.js
 maps/*/data/ua_boundaries.geojson
 maps/*/data/proposed_stops.geojson
+.qmd

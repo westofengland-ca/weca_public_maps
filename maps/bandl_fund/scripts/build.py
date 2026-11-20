@@ -17,7 +17,7 @@ CONFIG_KEYS = (
 MAP_DIR = Path(__file__).resolve().parents[1]  # maps/bandl_fund/
 ROOT = MAP_DIR.parents[1]  # repo root
 ENV_PATH = ROOT / ".env"
-STOPS_SOURCE_PATH = MAP_DIR / "data" / "bandl_proposed_stops_4326.geojson"
+STOPS_SOURCE_PATH = MAP_DIR / "data" / "bandl_proposed_stops_no_nsc_4326.geojson"
 STOPS_OUTPUT_PATH = MAP_DIR / "data" / "proposed_stops.geojson"
 GEOJSON_PATH = ROOT / "shared_data" / "mca_uas_4326.geojson"
 BOUNDARIES_OUTPUT_PATH = MAP_DIR / "data" / "ua_boundaries.geojson"
@@ -25,6 +25,7 @@ HTML_PATH = MAP_DIR / "index.html"
 CONFIG_LOCAL_PATH = MAP_DIR / "config.local.js"
 OS_VTS_BASE = "https://api.os.uk/maps/vector/v1/vts"
 COORDINATE_DECIMALS = 5
+EXCLUDED_UA_NAMES = frozenset({"North Somerset"})
 
 CONFIG_START = "    // >>> GENERATED_MAP_CONFIG"
 CONFIG_END = "    // <<< GENERATED_MAP_CONFIG"
@@ -106,6 +107,9 @@ def simplify_boundaries_geojson(path: Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
     features = []
     for feature in data["features"]:
+        name = feature.get("properties", {}).get("name", "")
+        if name in EXCLUDED_UA_NAMES:
+            continue
         features.append({
             "type": "Feature",
             "properties": feature.get("properties", {}),
